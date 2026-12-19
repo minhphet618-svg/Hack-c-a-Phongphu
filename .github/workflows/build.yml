@@ -18,12 +18,25 @@ jobs:
           java-version: '21'
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
-      - name: Build addon
-        run: chmod +x ./gradlew && ./gradlew clean build --no-daemon
+      - name: Extract and build source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q antitrap-all-master.zip -d extracted
+          WRAPPER="$(find extracted -type f -name gradlew -print -quit)"
+          if [ -z "$WRAPPER" ]; then
+            echo "ERROR: ZIP không chứa Gradle wrapper (gradlew)."
+            find extracted -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$WRAPPER")"
+          cd "$PROJECT_DIR"
+          chmod +x ./gradlew
+          ./gradlew clean build --no-daemon
       - name: Upload JAR
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: PhoGPhuanTiTrap-JAR
-          path: build/libs/*.jar
+          path: extracted/**/build/libs/*.jar
           if-no-files-found: error
