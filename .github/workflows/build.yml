@@ -1,0 +1,29 @@
+name: Build PhoGPhuanTiTrap
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+      - name: Build addon
+        run: chmod +x ./gradlew && ./gradlew clean build --no-daemon
+      - name: Upload JAR
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoGPhuanTiTrap-JAR
+          path: build/libs/*.jar
+          if-no-files-found: error
