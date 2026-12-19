@@ -2,6 +2,8 @@ name: Build PhoGPhuanTiTrap
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [ main ]
   push:
     branches: [ main ]
 
@@ -51,39 +53,36 @@ jobs:
           import net.minecraft.class_1802;
 
           /**
-           * Conservative client-side escape controller.
-           * It never promises that a server will accept a pearl or lobby command.
+           * Meteor anti-trap controller. Client-side actions remain subject to server rules.
+           * No server teleport, inventory preservation, or pearl success is guaranteed.
            */
           public class AntiTrap extends Module {
               private final SettingGroup sg = settings.getDefaultGroup();
 
               private final Setting<Integer> detectTicks = sg.add(new IntSetting.Builder()
-                  .name("detect-delay").description("Continuous stuck ticks before escape starts (20 ticks = 1 second).")
+                  .name("detect-delay").description("Continuous collision and immobility before escape (20 ticks = 1 second).")
                   .defaultValue(60).range(20, 200).sliderRange(20, 100).build());
-
+              private final Setting<Integer> movementThreshold = sg.add(new IntSetting.Builder()
+                  .name("movement-threshold").description("Minimum movement in thousandths of a block to count as recovery.")
+                  .defaultValue(2).range(1, 50).sliderRange(1, 10).build());
               private final Setting<Integer> pearlCooldown = sg.add(new IntSetting.Builder()
-                  .name("pearl-cooldown").description("Ticks between pearl attempts.")
+                  .name("pearl-cooldown").description("Ticks between Ender Pearl attempts.")
                   .defaultValue(40).range(10, 160).sliderRange(10, 80).build());
-
               private final Setting<Integer> maxPearlAttempts = sg.add(new IntSetting.Builder()
-                  .name("max-pearl-attempts").description("Maximum pearl attempts before fallback.")
+                  .name("max-pearl-attempts").description("Maximum pearl attempts before the fallback stage.")
                   .defaultValue(2).range(1, 5).sliderRange(1, 3).build());
-
               private final Setting<Boolean> rotate = sg.add(new BoolSetting.Builder()
-                  .name("rotate").description("Rotate to the current view before using the pearl.")
+                  .name("rotate").description("Apply the current view rotation before using a Pearl.")
                   .defaultValue(true).build());
-
               private final Setting<Boolean> lobbyFallback = sg.add(new BoolSetting.Builder()
-                  .name("lobby-fallback").description("Send the configured lobby command after escape attempts fail.")
+                  .name("lobby-fallback").description("Send a lobby command after escape attempts fail.")
                   .defaultValue(true).build());
-
               private final Setting<Integer> fallbackDelay = sg.add(new IntSetting.Builder()
-                  .name("fallback-delay").description("Ticks to wait after the final pearl attempt before fallback.")
+                  .name("fallback-delay").description("Ticks to wait after the last attempt before sending the lobby command.")
                   .defaultValue(80).range(20, 300).sliderRange(20, 160)
                   .visible(lobbyFallback::get).build());
-
               private final Setting<String> lobbyCommand = sg.add(new StringSetting.Builder()
-                  .name("lobby-command").description("Server command such as /lobby or /hub.")
+                  .name("lobby-command").description("Server command, for example /lobby or /hub.")
                   .defaultValue("/lobby").visible(lobbyFallback::get).build());
 
               private int stuckTicks, cooldown, fallbackTicks, attempts;
@@ -92,7 +91,7 @@ jobs:
 
               public AntiTrap() {
                   super(AddonTemplate.CATEGORY, "pho-g-phuan-ti-trap",
-                      "Multi-stage stuck detection, controlled pearl retries and optional lobby fallback.");
+                      "Adaptive stuck detection, controlled Pearl retries, recovery reset and optional lobby fallback.");
               }
 
               @Override public void onActivate() { reset(); }
@@ -114,36 +113,48 @@ jobs:
                   double x = mc.field_1724.method_23317();
                   double y = mc.field_1724.method_23318();
                   double z = mc.field_1724.method_23321();
+                  double threshold = movementThreshold.get() / 1000.0;
                   boolean stationary = havePosition
-                      && Math.abs(x - lastX) < 0.002
-                      && Math.abs(y - lastY) < 0.002
-                      && Math.abs(z - lastZ) < 0.002;
-                  lastX = x; lastY = y; lastZ = z; havePosition = true;
+                      && Math.abs(x - lastX) < threshold
+                      && Math.abs(y - lastY) < threshold
+                      && Math.abs(z - lastZ) < threshold;
+                  lastX = x;
+                  lastY = y;
+                  lastZ = z;
+                  havePosition = true;
 
-                  // Intermediary fields verified against the supplied 1.21.11 build.
+                  // Intermediary collision fields were verified against the target 1.21.11 build.
                   boolean collision = mc.field_1724.field_5976 || mc.field_1724.field_5992;
-                  if (collision && stationary) stuckTicks++;
-                  else if (!collision && !stationary) stuckTicks = 0;
+
+                  // Any real movement means recovery: clear old attempts so a future trap gets a fresh sequence.
+                  if (!stationary) {
+                      if (fallbackPending || stuckTicks > 0 || attempts > 0) {
+                          info("Movement detected; previous escape sequence reset.");
+                      }
+                      stuckTicks = 0;
+                      attempts = 0;
+                      fallbackPending = false;
+                      fallbackTicks = 0;
+                      return;
+                  }
+
+                  if (collision) stuckTicks++;
                   else stuckTicks = Math.max(0, stuckTicks - 1);
 
                   if (fallbackPending) {
-                      if (!collision && !stationary) {
-                          info("Movement detected; escape sequence cancelled.");
-                          reset();
-                          return;
-                      }
                       if (fallbackTicks > 0) fallbackTicks--;
                       if (fallbackTicks == 0) {
                           fallbackPending = false;
-                          if (lobbyFallback.get()) sendLobby();
+                          sendLobby();
                       }
                       return;
                   }
 
                   if (stuckTicks < detectTicks.get() || cooldown > 0) return;
+
                   FindItemResult pearl = InvUtils.findInHotbar(class_1802.field_8634);
                   if (!pearl.found()) {
-                      warning("Stuck detected, but no Ender Pearl is available in the hotbar.");
+                      warning("Trap detected, but no Ender Pearl is available in the hotbar.");
                       beginFallback();
                       return;
                   }
@@ -165,7 +176,7 @@ jobs:
                   attempts++;
                   cooldown = pearlCooldown.get();
                   stuckTicks = 0;
-                  info("Escape attempt %d/%d: Ender Pearl requested.", attempts, maxPearlAttempts.get());
+                  info("Pearl attempt %d/%d requested.", attempts, maxPearlAttempts.get());
                   if (attempts >= maxPearlAttempts.get()) beginFallback();
               }
 
@@ -179,13 +190,14 @@ jobs:
                   fallbackPending = true;
                   fallbackTicks = fallbackDelay.get();
                   stuckTicks = 0;
-                  info("Pearl attempts exhausted; lobby fallback is armed.");
+                  info("Pearl attempts exhausted; lobby fallback armed.");
               }
 
               private void sendLobby() {
                   String command = lobbyCommand.get().trim();
                   if (command.isEmpty()) {
                       warning("Lobby fallback skipped: command is empty.");
+                      attempts = 0;
                       return;
                   }
                   ChatUtils.sendPlayerMsg(command);
